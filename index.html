@@ -14,8 +14,8 @@
     button:hover { transform: scale(1.04); }
     #status { margin-top: 12px; font-size: 13px; color: #ccc; }
     #hud-status { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.65); color: #9ef; padding: 6px 10px; border-radius: 8px; font-size: 12px; z-index: 6; pointer-events: none; }
-    #tuner { position: absolute; bottom: 10px; left: 10px; right: 10px; background: rgba(0,0,0,0.78); padding: 10px 14px; border-radius: 10px; z-index: 5; display: none; gap: 10px; flex-wrap: wrap; font-size: 12px; }
-    #tuner label { display: flex; align-items: center; gap: 6px; flex: 1 1 30%; }
+    #tuner { position: absolute; bottom: 10px; left: 10px; right: 10px; background: rgba(0,0,0,0.78); padding: 10px 14px; border-radius: 10px; z-index: 5; display: none; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+    #tuner label { display: flex; align-items: center; gap: 6px; flex: 1 1 22%; }
     #tuner input { width: 100%; }
   </style>
 </head>
@@ -33,9 +33,10 @@
     </div>
 
     <div id="tuner">
-      <label>Scale: <input id="s-scale" type="range" min="0.2" max="5" step="0.1" value="1.5"><span id="v-scale">1.5</span></label>
-      <label>Up/Down (Y): <input id="s-y" type="range" min="-0.4" max="0.4" step="0.01" value="0.03"><span id="v-y">0.03</span></label>
-      <label>Front/Back (Z): <input id="s-z" type="range" min="-0.4" max="0.4" step="0.01" value="-0.05"><span id="v-z">-0.05</span></label>
+      <label>Scale: <input id="s-scale" type="range" min="0.4" max="2.5" step="0.05" value="1.05"><span id="v-scale">1.05</span></label>
+      <label>Up/Down (Y): <input id="s-y" type="range" min="-0.2" max="0.25" step="0.005" value="0.04"><span id="v-y">0.04</span></label>
+      <label>Front/Back (Z): <input id="s-z" type="range" min="-0.25" max="0.1" step="0.005" value="-0.08"><span id="v-z">-0.08</span></label>
+      <label>Tilt (X): <input id="s-rx" type="range" min="-0.5" max="0.5" step="0.02" value="0"><span id="v-rx">0</span></label>
     </div>
   </div>
 
@@ -54,11 +55,10 @@
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
     import { FaceLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/+esm';
 
-    // 仓库中的耳机 .glb 模型链接
     const MODEL_URL = "https://cdn.jsdelivr.net/gh/ohtianah/ar-models@main/Meshy_AI_Silver_AirPods_Max_20261209_generate.glb";
 
-    // 默认参数（可在画面底部滑块实时调整）
-    let cfg = { scale: 1.5, offsetY: 0.03, offsetZ: -0.05 };
+    // 默认佩戴参数（可先用底部滑块微调，满意后写回这里并隐藏 tuner）
+    let cfg = { scale: 1.05, offsetY: 0.04, offsetZ: -0.08, rotX: 0 };
 
     const video = document.getElementById('webcam');
     const canvas = document.getElementById('three-canvas');
@@ -75,16 +75,22 @@
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.05;
 
     const scene = new THREE.Scene();
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
-    dirLight.position.set(1, 2, 3);
-    scene.add(dirLight);
-    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    // 增强立体光影对比，减少白模感
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    keyLight.position.set(1.5, 2.5, 2.5);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xddeeff, 0.7);
+    fillLight.position.set(-2, 0.5, 1.5);
+    scene.add(fillLight);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.45));
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 20);
     headphoneGroup = new THREE.Group();
@@ -92,14 +98,31 @@
     headphoneGroup.visible = false;
     scene.add(headphoneGroup);
 
+    // 1. 添加隐形头部遮挡物（Head Occluder）：转头时挡住被头部遮蔽的耳机后侧
+    const headGeo = new THREE.SphereGeometry(0.085, 32, 32);
+    headGeo.scale(0.88, 1.18, 1.05); // 贴合真人头颅长宽深比例
+    const occluderMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: true
+    });
+    const headOccluder = new THREE.Mesh(headGeo, occluderMat);
+    headOccluder.position.set(0, 0.01, -0.085); // 对齐头颅中心（位于面部后方）
+    headOccluder.renderOrder = 0; // 必须先于耳机渲染深度缓冲
+    headphoneGroup.add(headOccluder);
+
+    // 2. 加载 3D 耳机模型
     const loader = new GLTFLoader();
     loader.load(
       MODEL_URL,
       (gltf) => {
         modelMesh = gltf.scene;
         modelMesh.traverse((child) => {
-          if (child.isMesh && child.material) {
-            child.material.side = THREE.DoubleSide;
+          if (child.isMesh) {
+            child.renderOrder = 1; // 在头部遮挡物之后渲染
+            if (child.material) {
+              child.material.side = THREE.DoubleSide;
+              child.material.depthTest = true;
+            }
           }
         });
 
@@ -107,7 +130,7 @@
         const center = box.getCenter(new THREE.Vector3());
         const size = box.getSize(new THREE.Vector3());
         const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        baseNormScale = 0.25 / maxDim;
+        baseNormScale = 0.21 / maxDim; // 归一化到约 21cm 成人头宽
 
         modelMesh.position.sub(center);
 
@@ -116,6 +139,7 @@
         pivot.add(modelMesh);
         pivot.scale.setScalar(baseNormScale * cfg.scale);
         pivot.position.set(0, cfg.offsetY, cfg.offsetZ);
+        pivot.rotation.x = cfg.rotX;
         headphoneGroup.add(pivot);
 
         modelLoaded = true;
@@ -178,7 +202,7 @@
     }
     window.addEventListener('resize', resize);
 
-    ['scale', 'y', 'z'].forEach(key => {
+    ['scale', 'y', 'z', 'rx'].forEach(key => {
       const input = document.getElementById(`s-${key}`);
       const label = document.getElementById(`v-${key}`);
       input.addEventListener('input', (e) => {
@@ -189,6 +213,7 @@
         if (key === 'scale') pivot.scale.setScalar(baseNormScale * val);
         if (key === 'y') pivot.position.y = val;
         if (key === 'z') pivot.position.z = val;
+        if (key === 'rx') pivot.rotation.x = val;
       });
     });
 
@@ -204,10 +229,7 @@
         if (hasFace && modelLoaded) {
           headphoneGroup.visible = true;
           matrix.fromArray(results.facialTransformationMatrixes[0].data);
-          // headphoneGroup.matrix.copy(matrix);
-          headphoneGroup.matrixAutoUpdate = true;
-          headphoneGroup.position.set(0, 0, -0.8);
-          headphoneGroup.scale.setScalar(1.5);
+          headphoneGroup.matrix.copy(matrix);
         } else {
           headphoneGroup.visible = false;
         }
