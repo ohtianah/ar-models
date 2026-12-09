@@ -13,7 +13,7 @@
     button { padding: 12px 28px; font-size: 16px; font-weight: 600; border: none; border-radius: 30px; background: #fff; color: #111; cursor: pointer; transition: transform 0.2s; }
     button:hover { transform: scale(1.04); }
     #status { margin-top: 12px; font-size: 13px; color: #ccc; }
-    #dbg { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.65); color: #9ef; padding: 6px 10px; border-radius: 8px; font-size: 12px; z-index: 6; pointer-events: none; }
+    #hud-status { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.65); color: #9ef; padding: 6px 10px; border-radius: 8px; font-size: 12px; z-index: 6; pointer-events: none; }
     #tuner { position: absolute; bottom: 10px; left: 10px; right: 10px; background: rgba(0,0,0,0.78); padding: 10px 14px; border-radius: 10px; z-index: 5; display: none; gap: 10px; flex-wrap: wrap; font-size: 12px; }
     #tuner label { display: flex; align-items: center; gap: 6px; flex: 1 1 30%; }
     #tuner input { width: 100%; }
@@ -23,7 +23,7 @@
   <div id="container">
     <video id="webcam" autoplay playsinline></video>
     <canvas id="three-canvas"></canvas>
-    <div id="dbg">Model: loading... | Face: waiting</div>
+    <div id="hud-status">Model: loading... | Face: waiting</div>
 
     <div id="ui-overlay">
       <h3 style="margin-bottom: 8px;">3D Virtual Try-On</h3>
@@ -54,7 +54,7 @@
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
     import { FaceLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/+esm';
 
-    // 使用 jsDelivr CDN 加载仓库中的 .glb 模型
+    // 仓库中的耳机 .glb 模型链接
     const MODEL_URL = "https://cdn.jsdelivr.net/gh/ohtianah/ar-models@main/Meshy_AI_Silver_AirPods_Max_20261209_generate.glb";
 
     // 默认参数（可在画面底部滑块实时调整）
@@ -64,7 +64,7 @@
     const canvas = document.getElementById('three-canvas');
     const startBtn = document.getElementById('start-btn');
     const statusEl = document.getElementById('status');
-    const dbgEl = document.getElementById('dbg');
+    const hudEl = document.getElementById('hud-status');
     const overlay = document.getElementById('ui-overlay');
     const tuner = document.getElementById('tuner');
 
@@ -81,7 +81,6 @@
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
 
-    // 补充正面与环境光，确保银色金属清晰可见
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
     dirLight.position.set(1, 2, 3);
     scene.add(dirLight);
@@ -98,7 +97,6 @@
       MODEL_URL,
       (gltf) => {
         modelMesh = gltf.scene;
-        // 确保双面可见，避免法线朝内导致看不见
         modelMesh.traverse((child) => {
           if (child.isMesh && child.material) {
             child.material.side = THREE.DoubleSide;
@@ -122,13 +120,13 @@
 
         modelLoaded = true;
         statusEl.textContent = "Ready! Click Start above.";
-        dbgEl.textContent = "Model: loaded | Face: waiting";
+        hudEl.textContent = "Model: loaded | Face: waiting";
       },
       undefined,
       (err) => {
         console.error("GLB load error:", err);
         statusEl.textContent = "Model load failed. Check console.";
-        dbgEl.textContent = "Model: FAILED | Face: waiting";
+        hudEl.textContent = "Model: FAILED | Face: waiting";
       }
     );
 
@@ -201,7 +199,7 @@
         const results = faceLandmarker.detectForVideo(video, performance.now());
         const hasFace = results.facialTransformationMatrixes && results.facialTransformationMatrixes.length > 0;
 
-        dbgEl.textContent = `Model: ${modelLoaded ? "loaded" : "loading/err"} | Face: ${hasFace ? "DETECTED" : "not found"}`;
+        hudEl.textContent = `Model: ${modelLoaded ? "loaded" : "loading/err"} | Face: ${hasFace ? "DETECTED" : "not found"}`;
 
         if (hasFace && modelLoaded) {
           headphoneGroup.visible = true;
