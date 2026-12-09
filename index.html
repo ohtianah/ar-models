@@ -13,8 +13,8 @@
     button { padding: 12px 28px; font-size: 16px; font-weight: 600; border: none; border-radius: 30px; background: #fff; color: #111; cursor: pointer; transition: transform 0.2s; }
     button:hover { transform: scale(1.04); }
     #status { margin-top: 12px; font-size: 13px; color: #ccc; }
-    /* 调试微调面板（调好数值后可把 display 改成 none 隐藏） */
-    #tuner { position: absolute; bottom: 10px; left: 10px; right: 10px; background: rgba(0,0,0,0.75); padding: 10px 14px; border-radius: 10px; z-index: 5; display: none; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+    #dbg { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.65); color: #9ef; padding: 6px 10px; border-radius: 8px; font-size: 12px; z-index: 6; pointer-events: none; }
+    #tuner { position: absolute; bottom: 10px; left: 10px; right: 10px; background: rgba(0,0,0,0.78); padding: 10px 14px; border-radius: 10px; z-index: 5; display: none; gap: 10px; flex-wrap: wrap; font-size: 12px; }
     #tuner label { display: flex; align-items: center; gap: 6px; flex: 1 1 30%; }
     #tuner input { width: 100%; }
   </style>
@@ -23,6 +23,7 @@
   <div id="container">
     <video id="webcam" autoplay playsinline></video>
     <canvas id="three-canvas"></canvas>
+    <div id="dbg">Model: loading... | Face: waiting</div>
 
     <div id="ui-overlay">
       <h3 style="margin-bottom: 8px;">3D Virtual Try-On</h3>
@@ -32,9 +33,9 @@
     </div>
 
     <div id="tuner">
-      <label>Scale: <input id="s-scale" type="range" min="0.05" max="3" step="0.05" value="1.0"><span id="v-scale">1.0</span></label>
-      <label>Up/Down (Y): <input id="s-y" type="range" min="-0.3" max="0.3" step="0.005" value="0.02"><span id="v-y">0.02</span></label>
-      <label>Front/Back (Z): <input id="s-z" type="range" min="-0.3" max="0.3" step="0.005" value="-0.04"><span id="v-z">-0.04</span></label>
+      <label>Scale: <input id="s-scale" type="range" min="0.2" max="5" step="0.1" value="1.5"><span id="v-scale">1.5</span></label>
+      <label>Up/Down (Y): <input id="s-y" type="range" min="-0.4" max="0.4" step="0.01" value="0.03"><span id="v-y">0.03</span></label>
+      <label>Front/Back (Z): <input id="s-z" type="range" min="-0.4" max="0.4" step="0.01" value="-0.05"><span id="v-z">-0.05</span></label>
     </div>
   </div>
 
@@ -53,63 +54,84 @@
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
     import { FaceLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/+esm';
 
-    // 1. 替换成你的 .glb 模型直链
-    const MODEL_URL ="https://raw.githubusercontent.com/ohtianah/ar-models/refs/heads/main/Meshy_AI_Silver_AirPods_Max_20261209_generate.glb";
+    // 使用 jsDelivr CDN 加载仓库中的 .glb 模型
+    const MODEL_URL = "https://cdn.jsdelivr.net/gh/ohtianah/ar-models@main/Meshy_AI_Silver_AirPods_Max_20261209_generate.glb";
 
-    // 2. 初始校准参数（调好后直接改这里，并把下方 tuner 隐藏）
-    let cfg = { scale: 1.0, offsetY: 0.02, offsetZ: -0.04 };
+    // 默认参数（可在画面底部滑块实时调整）
+    let cfg = { scale: 1.5, offsetY: 0.03, offsetZ: -0.05 };
 
     const video = document.getElementById('webcam');
     const canvas = document.getElementById('three-canvas');
     const startBtn = document.getElementById('start-btn');
     const statusEl = document.getElementById('status');
+    const dbgEl = document.getElementById('dbg');
     const overlay = document.getElementById('ui-overlay');
     const tuner = document.getElementById('tuner');
 
-    let faceLandmarker, headphoneGroup, modelMesh;
+    let faceLandmarker, headphoneGroup, modelMesh, baseNormScale = 1;
     let lastVideoTime = -1;
+    let modelLoaded = false;
 
-    // 初始化 Three.js 场景
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.15;
 
     const scene = new THREE.Scene();
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
 
-    const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 10);
+    // 补充正面与环境光，确保银色金属清晰可见
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    dirLight.position.set(1, 2, 3);
+    scene.add(dirLight);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 20);
     headphoneGroup = new THREE.Group();
     headphoneGroup.matrixAutoUpdate = false;
+    headphoneGroup.visible = false;
     scene.add(headphoneGroup);
 
-    // 加载耳机 GLB 模型
     const loader = new GLTFLoader();
-    loader.load(MODEL_URL, (gltf) => {
-      modelMesh = gltf.scene;
-      // 自动居中模型原点
-      const box = new THREE.Box3().setFromObject(modelMesh);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z);
-      const normFactor = 0.22 / maxDim; // 归一化到约 22cm 人头宽度
+    loader.load(
+      MODEL_URL,
+      (gltf) => {
+        modelMesh = gltf.scene;
+        // 确保双面可见，避免法线朝内导致看不见
+        modelMesh.traverse((child) => {
+          if (child.isMesh && child.material) {
+            child.material.side = THREE.DoubleSide;
+          }
+        });
 
-      modelMesh.position.sub(center);
-      const pivot = new THREE.Group();
-      pivot.add(modelMesh);
-      pivot.scale.setScalar(normFactor * cfg.scale);
-      pivot.position.set(0, cfg.offsetY, cfg.offsetZ);
-      pivot.name = "pivot";
-      headphoneGroup.add(pivot);
+        const box = new THREE.Box3().setFromObject(modelMesh);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+        baseNormScale = 0.25 / maxDim;
 
-      statusEl.textContent = "Ready! Click Start above.";
-    }, undefined, (err) => {
-      statusEl.textContent = "Model load failed. Check GLB URL & CORS.";
-      console.error(err);
-    });
+        modelMesh.position.sub(center);
 
-    // 初始化 MediaPipe 人脸识别
+        const pivot = new THREE.Group();
+        pivot.name = "pivot";
+        pivot.add(modelMesh);
+        pivot.scale.setScalar(baseNormScale * cfg.scale);
+        pivot.position.set(0, cfg.offsetY, cfg.offsetZ);
+        headphoneGroup.add(pivot);
+
+        modelLoaded = true;
+        statusEl.textContent = "Ready! Click Start above.";
+        dbgEl.textContent = "Model: loaded | Face: waiting";
+      },
+      undefined,
+      (err) => {
+        console.error("GLB load error:", err);
+        statusEl.textContent = "Model load failed. Check console.";
+        dbgEl.textContent = "Model: FAILED | Face: waiting";
+      }
+    );
+
     async function initFaceTracker() {
       const fileset = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.9/wasm"
@@ -126,57 +148,62 @@
     }
     initFaceTracker();
 
-    // 启动摄像头
     startBtn.addEventListener('click', async () => {
-      if (!faceLandmarker) { statusEl.textContent = "Still loading tracker, wait 2s..."; return; }
+      if (!faceLandmarker) {
+        statusEl.textContent = "Still loading tracker, wait 2s...";
+        return;
+      }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 1280, height: 720 } });
-        video.srcObject = stream;
-        video.addEventListener('loadeddata', () => {
-          overlay.style.display = 'none';
-          tuner.style.display = 'flex'; // 正式上线时把这行删掉即可隐藏底部滑块
-          resize();
-          predictLoop();
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } }
         });
+        video.srcObject = stream;
+        video.onloadedmetadata = () => {
+          video.play();
+          overlay.style.display = 'none';
+          tuner.style.display = 'flex';
+          resize();
+          requestAnimationFrame(predictLoop);
+        };
       } catch (e) {
-  console.error("Camera error:", e.name, e.message);
-  statusEl.textContent = `${e.name}: ${e.message}`;
+        console.error("Camera error:", e.name, e.message);
+        statusEl.textContent = `${e.name}: ${e.message}`;
       }
     });
 
     function resize() {
       const rect = video.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
       renderer.setSize(rect.width, rect.height, false);
       camera.aspect = rect.width / rect.height;
       camera.updateProjectionMatrix();
     }
     window.addEventListener('resize', resize);
 
-    // 滑块实时微调监听
     ['scale', 'y', 'z'].forEach(key => {
-      document.getElementById(`s-${key}`).addEventListener('input', (e) => {
+      const input = document.getElementById(`s-${key}`);
+      const label = document.getElementById(`v-${key}`);
+      input.addEventListener('input', (e) => {
         const val = parseFloat(e.target.value);
-        document.getElementById(`v-${key}`).textContent = val;
+        label.textContent = val;
         const pivot = headphoneGroup.getObjectByName("pivot");
         if (!pivot) return;
-        if (key === 'scale') {
-          const box = new THREE.Box3().setFromObject(modelMesh);
-          const size = box.getSize(new THREE.Vector3());
-          const norm = 0.22 / Math.max(size.x, size.y, size.z);
-          pivot.scale.setScalar(norm * val);
-        }
+        if (key === 'scale') pivot.scale.setScalar(baseNormScale * val);
         if (key === 'y') pivot.position.y = val;
         if (key === 'z') pivot.position.z = val;
       });
     });
 
-    // 每帧追踪头部并更新耳机位置
     const matrix = new THREE.Matrix4();
     function predictLoop() {
-      if (video.currentTime !== lastVideoTime) {
+      if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime;
         const results = faceLandmarker.detectForVideo(video, performance.now());
-        if (results.facialTransformationMatrixes && results.facialTransformationMatrixes.length > 0) {
+        const hasFace = results.facialTransformationMatrixes && results.facialTransformationMatrixes.length > 0;
+
+        dbgEl.textContent = `Model: ${modelLoaded ? "loaded" : "loading/err"} | Face: ${hasFace ? "DETECTED" : "not found"}`;
+
+        if (hasFace && modelLoaded) {
           headphoneGroup.visible = true;
           matrix.fromArray(results.facialTransformationMatrixes[0].data);
           headphoneGroup.matrix.copy(matrix);
